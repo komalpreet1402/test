@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# KRONOS Workflow Quality Gate — pre-commit
+# Enforces: CODE (lint/syntax) · TEST (suite must pass) · DOCS (currency check)
+
+set -euo pipefail
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
+
+log()  { echo -e "${CYAN}[KRONOS]${NC}   $*"; }
+pass() { echo -e "${GREEN}[KRONOS ✓]${NC} $*"; }
+warn() { echo -e "${YELLOW}[KRONOS ⚠]${NC} $*"; }
+fail() { echo -e "${RED}[KRONOS ✗]${NC} $*"; }
+
+ERRORS=0
+
+echo ""
+echo -e "${CYAN}╔══════════════════════════════════════════════╗${NC}"
+echo -e "${CYAN}║   KRONOS  ·  PLAN → CODE → TEST → DOCS → COMMIT  ║${NC}"
+echo -e "${CYAN}╚══════════════════════════════════════════════╝${NC}"
+echo ""
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+
+if [ -z "$STAGED" ]; then
+    warn "No staged files detected."
+    exit 0
+fi
+
+# ────────────────────────────────────────────────────────────────────────────
+# Phase: CODE — syntax & lint
+# ────────────────────────────────────────────────────────────────────────────
+log "Phase CODE — syntax & style checks…"
+
+# Python
+PY_FILES=$(echo "$STAGED" | grep '\.py$' || true)
+if [ -n "$PY_FILES" ]; then
+    if command -v ruff &>/dev/null; then
+        # shellcheck disable=SC2086
+        if ruff check $PY_FILES 2>&1; then pass "ruff: all Python files clean"
+        else fail "ruff: lint errors found"; ERRORS=$((ERRORS+1)); fi
+    elif command -v flake8 &>/dev/null; then
+        # shellcheck disable=SC2086
+        if flake8 $PY_FILES 2>&1; then pass "flake8: all Python files clean"
+        else fail "flake8: lint errors found"; ERRORS=$((ERRORS+1)); fi
+    else
+        warn "No Python linter found (install ruff or flake8)"
+    fi
+fi
+
+# JavaScript / TypeScript
+JS_FILES=$(echo "$STAGED" | grep -E '\.(js|ts|jsx|tsx|mjs|cjs)$' || true)
+if [ -n "$JS_FILES" ]; then
+    if command -v eslint &>/dev/null; then
+        # shellcheck disable=SC2086
+        if eslint $JS_FILES 2>&1; then pass "eslint: all JS/TS files clean"
+        else fail "eslint: lint errors found"; ERRORS=$((ERRORS+1)); fi
+    else
+        warn "No JS/TS linter found (install eslint)"
+    fi
+fi
+
+# Go
+GO_FILES=$(echo "$STAGED" | grep '\.go$' || true)
+if [ -n "$GO_FILES" ]; then
+    if command -v gofmt &>/dev/null; then
+        # shellcheck disable=SC2086
+        UNFORMATTED=$(gofmt -l $GO_FILES)
+        if [ -z "$UNFORMATTED" ]; then pass "gofmt: all Go files formatted"
+        else fail "gofmt: unformatted files — run 'gofmt -w .'"; ERRORS=$((ERRORS+1)); fi
+    fi
+    if command -v go &>/dev/null; then
+        if go vet ./... 2>&1; then pass "go vet: no issues"
+        else fail "go vet: issues found"; ERRORS=$((ERRORS+1)); fi
+    fi
+fi
+
+# Rust
+RS_FILES=$(echo "$STAGED" | grep '\.rs$' || true)
+if [ -n "$RS_FILES" ]; then
+    if command -v cargo &>/dev/null; then
+        if cargo clippy -- -D warnings 2>&1; then pass "cargo clippy: no warnings"
+        else fail "cargo clippy: warnings/errors found"; ERRORS=$((ERRORS+1)); fi
+    fi
+fi
+
+# Shell scripts
+SH_FILES=$(echo "$STAGED" | grep -E '\.sh$' || true)
+if [ -n "$SH_FILES" ]; then
+    if command -v shellcheck &>/dev/null; then
+        # shellcheck disable=SC2086
+        if shellcheck $SH_FILES 2>&1; then pass "shellcheck: all shell scripts clean"
+        else fail "shellcheck: issues found"; ERRORS=$((ERRORS+1)); fi
+    fi
+fi
+
+# ────────────────────────────────────────────────────────────────────────────
+# Phase: TEST — run test suite
+# ────────────────────────────────────────────────────────────────────────────
+log "Phase TEST — running test suite…"
+
+if [ -f "package.json" ]; then
+    TEST_CMD=$(node -e "try{const p=require('./package.json');console.log(p.scripts&&p.scripts.test||'')}catch(e){}" 2>/dev/null || true)
+    SKIP_MSG='echo "Error: no test specified"'
+    if [ -n "$TEST_CMD" ] && [[ "$TEST_CMD" != *"$SKIP_MSG"* ]]; then
+        if npm test 2>&1; then pass "npm test: all tests passed"
+        else fail "npm test: test suite failed"; ERRORS=$((ERRORS+1)); fi
+    else
+        warn "No npm test script configured — TEST phase skipped"
+    fi
+elif [ -f "pyproject.toml" ] || [ -f "setup.py" ] || [ -f "setup.cfg" ] || [ -f "pytest.ini" ] || [ -f "tox.ini" ]; then
+    if command -v pytest &>/dev/null; then
+        if pytest --tb=short -q 2>&1; then pass "pytest: all tests passed"
+        else fail "pytest: test suite failed"; ERRORS=$((ERRORS+1)); fi
+    elif python -m pytest --version &>/dev/null 2>&1; then
+        if python -m pytest --tb=short -q 2>&1; then pass "pytest: all tests passed"
+        else fail "pytest: test suite failed"; ERRORS=$((ERRORS+1)); fi
+    else
+        warn "pytest not found — TEST phase skipped"
+    fi
+elif [ -f "go.mod" ]; then
+    if command -v go &>/dev/null; then
+        if go test ./... 2>&1; then pass "go test: all tests passed"
+        else fail "go test: test suite failed"; ERRORS=$((ERRORS+1)); fi
+    fi
+elif [ -f "Cargo.toml" ]; then
+    if command -v cargo &>/dev/null; then
+        if cargo test 2>&1; then pass "cargo test: all tests passed"
+        else fail "cargo test: test suite failed"; ERRORS=$((ERRORS+1)); fi
+    fi
+elif [ -f "Makefile" ] && grep -q '^test:' Makefile; then
+    if make test 2>&1; then pass "make test: all tests passed"
+    else fail "make test: test suite failed"; ERRORS=$((ERRORS+1)); fi
+else
+    warn "No recognised test runner found — TEST phase skipped"
+fi
+
+# ────────────────────────────────────────────────────────────────────────────
+# Phase: DOCS — documentation currency check
+# ────────────────────────────────────────────────────────────────────────────
+log "Phase DOCS — checking documentation currency…"
+
+SRC_CHANGED=$(echo "$STAGED" | grep -vE '(^\.githooks/|\.md$|\.txt$|\.rst$|^docs/|^doc/)' || true)
+DOC_CHANGED=$(echo "$STAGED" | grep -E '(\.md$|\.txt$|\.rst$|^docs/|^doc/)' || true)
+
+if [ -n "$SRC_CHANGED" ] && [ -z "$DOC_CHANGED" ]; then
+    warn "Source files changed but no documentation updated."
+    warn "Changed: $(echo "$SRC_CHANGED" | head -5 | tr '\n' '  ')"
+    warn "Consider updating README.md or docs/ to reflect your changes."
+elif [ -n "$DOC_CHANGED" ]; then
+    pass "Documentation updated: $(echo "$DOC_CHANGED" | tr '\n' ' ')"
+else
+    pass "No source changes requiring documentation update."
+fi
+
+# ────────────────────────────────────────────────────────────────────────────
+# Final gate
+# ────────────────────────────────────────────────────────────────────────────
+echo ""
+if [ "$ERRORS" -gt 0 ]; then
+    fail "Quality gate FAILED — $ERRORS error(s) must be resolved before committing."
+    echo ""
+    echo -e "  ${CYAN}KRONOS workflow:${NC} PLAN → CODE → TEST → DOCS → ${RED}[BLOCKED]${NC} COMMIT"
+    echo ""
+    exit 1
+fi
+
+pass "All quality gates passed."
+echo -e "  ${CYAN}KRONOS workflow:${NC} PLAN → CODE → TEST → DOCS → ${GREEN}COMMIT ✓${NC}"
+echo ""
+exit 0

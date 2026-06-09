@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# KRONOS Workflow Quality Gate — prepare-commit-msg
+# Injects the KRONOS checklist template for fresh interactive commits
+
+COMMIT_MSG_FILE="$1"
+COMMIT_SOURCE="${2:-}"
+
+# Only inject for fresh interactive commits — skip merge, squash, amend, fixup
+case "$COMMIT_SOURCE" in
+    merge|squash|commit|message) exit 0 ;;
+esac
+
+# Don't overwrite if the user already has content (e.g. via -m flag)
+EXISTING=$(grep -v '^#' "$COMMIT_MSG_FILE" | sed '/^[[:space:]]*$/d')
+if [ -n "$EXISTING" ]; then
+    exit 0
+fi
+
+BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
+
+cat > "$COMMIT_MSG_FILE" << TEMPLATE
+# <type>(<scope>): <short description>  ← replace this line
+#
+# ══════════════════════════════════════════════════════════
+#  KRONOS Workflow Checklist — verify each phase before committing
+# ══════════════════════════════════════════════════════════
+#
+#  [ ] PLAN   — requirement understood, approach decided, no surprises
+#  [ ] CODE   — implementation complete, no debug code, linted
+#  [ ] TEST   — tests written and passing (suite is green)
+#  [ ] DOCS   — README / inline docs updated where affected
+#  [ ] COMMIT — message below follows Conventional Commits
+#
+# ══════════════════════════════════════════════════════════
+#
+# Conventional Commits format:
+#   <type>(<optional scope>): <description>
+#
+#   Types: feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert | wip
+#   Rules: subject ≤ 72 chars · lowercase after colon · no trailing period
+#
+# Examples:
+#   feat(auth): add OAuth2 login support
+#   fix(api): handle null response from upstream
+#   docs: update installation instructions
+#   test(cart): add unit tests for checkout flow
+#
+# Branch: ${BRANCH}
+#
+# ── Optional body (explain WHY, not what — leave a blank line above) ─────────
+#
+#
+# ── Optional footer ──────────────────────────────────────────────────────────
+# Refs: #<issue>
+# BREAKING CHANGE: <description of what breaks and migration path>
+TEMPLATE
+
+exit 0

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# KRONOS Workflow Quality Gate — commit-msg
+# Enforces Conventional Commits format for high-quality COMMIT phase messages
+
+set -euo pipefail
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
+
+COMMIT_MSG_FILE="$1"
+COMMIT_MSG=$(cat "$COMMIT_MSG_FILE")
+
+# Strip comment lines and blank lines to get the subject
+SUBJECT=$(echo "$COMMIT_MSG" | grep -v '^#' | sed '/^[[:space:]]*$/d' | head -1)
+
+echo ""
+log()  { echo -e "${CYAN}[KRONOS]${NC}   $*"; }
+pass() { echo -e "${GREEN}[KRONOS ✓]${NC} $*"; }
+fail() { echo -e "${RED}[KRONOS ✗]${NC} $*"; }
+
+log "Phase COMMIT — validating commit message…"
+
+# ── Guard: empty message ─────────────────────────────────────────────────────
+if [ -z "$SUBJECT" ]; then
+    fail "Commit message is empty."
+    exit 1
+fi
+
+# ── Guard: subject line length ───────────────────────────────────────────────
+SUBJECT_LEN=${#SUBJECT}
+if [ "$SUBJECT_LEN" -lt 10 ]; then
+    fail "Subject line too short ($SUBJECT_LEN chars, minimum 10)."
+    echo "  Describe WHAT changed and WHY — not just 'fix' or 'update'."
+    exit 1
+fi
+
+if [ "$SUBJECT_LEN" -gt 72 ]; then
+    fail "Subject line too long ($SUBJECT_LEN chars, maximum 72)."
+    echo "  Keep the first line under 72 characters. Move detail to the body."
+    exit 1
+fi
+
+# ── Conventional Commits validation ─────────────────────────────────────────
+# Format: <type>(<optional scope>): <description>
+TYPES="feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|wip"
+CC_RE="^(${TYPES})(\([^)]+\))?: .+"
+
+if ! echo "$SUBJECT" | grep -qE "$CC_RE"; then
+    fail "Commit message does not follow Conventional Commits format."
+    echo ""
+    echo -e "  ${YELLOW}Expected format:${NC}  <type>(<scope>): <description>"
+    echo ""
+    echo -e "  ${YELLOW}Allowed types:${NC}"
+    echo "    feat      — new feature for users"
+    echo "    fix       — bug fix for users"
+    echo "    docs      — documentation only"
+    echo "    style     — formatting, no logic change"
+    echo "    refactor  — code change, no feature/fix"
+    echo "    perf      — performance improvement"
+    echo "    test      — adding or updating tests"
+    echo "    build     — build system or dependencies"
+    echo "    ci        — CI/CD configuration"
+    echo "    chore     — maintenance, no production code"
+    echo "    revert    — revert a previous commit"
+    echo "    wip       — work in progress (non-protected branches only)"
+    echo ""
+    echo -e "  ${YELLOW}Examples:${NC}"
+    echo "    feat(auth): add OAuth2 login support"
+    echo "    fix(api): handle null response from upstream service"
+    echo "    docs: update installation instructions"
+    echo "    test(cart): add unit tests for checkout flow"
+    echo "    chore(deps): upgrade lodash to 4.17.21"
+    echo ""
+    echo -e "  ${YELLOW}Your message:${NC} \"$SUBJECT\""
+    echo ""
+    echo "  Fix with: git commit --amend"
+    echo ""
+    exit 1
+fi
+
+# ── Guard: WIP commits on protected branches ─────────────────────────────────
+BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
+PROTECTED_RE='^(main|master|production|release/.*)$'
+
+if echo "$BRANCH" | grep -qE "$PROTECTED_RE"; then
+    if echo "$SUBJECT" | grep -qiE '^wip'; then
+        fail "WIP commits are not allowed on protected branch '$BRANCH'."
+        echo "  Complete your work or use a feature branch."
+        exit 1
+    fi
+fi
+
+# ── Guard: no trailing period on subject ────────────────────────────────────
+if echo "$SUBJECT" | grep -q '\.$'; then
+    fail "Subject line must not end with a period."
+    echo "  Your message: \"$SUBJECT\""
+    exit 1
+fi
+
+# ── Guard: subject must not be capitalised after type prefix ─────────────────
+# (the description part should start with a lowercase letter)
+DESC=$(echo "$SUBJECT" | sed -E 's/^[a-z]+(\([^)]+\))?: //')
+FIRST_CHAR="${DESC:0:1}"
+if echo "$FIRST_CHAR" | grep -qE '^[A-Z]$'; then
+    fail "Description should start with a lowercase letter."
+    echo "  Your message: \"$SUBJECT\""
+    echo "  Change '${FIRST_CHAR}' → '$(echo "$FIRST_CHAR" | tr '[:upper:]' '[:lower:]')'"
+    exit 1
+fi
+
+pass "Commit message quality gate passed."
+echo -e "  ${CYAN}KRONOS COMMIT:${NC} ${GREEN}\"$SUBJECT\"${NC}"
+echo ""
+exit 0
